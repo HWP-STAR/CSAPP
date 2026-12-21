@@ -20,3 +20,21 @@ README			This file
 archlab.{ps,pdf}	Lab writeup
 sim.tar			Archive of the Y86-64 tools in tar format
 simguide.{ps,pdf}	CS:APP Guide to Simulators document	
+
+## 对于sim
+子目录	装的是什么	你会在哪用到
+misc/	yas（汇编器）、yis（指令集模拟器）、hcl2c（HCL→C 翻译器）、isa.c	Part A 全程
+seq/	SEQ 和 SEQ+ 模拟器源码、seq-full.hcl	Part B 全程
+pipe/	PIPE 流水线模拟器源码、pipe-full.hcl、ncopy.ys、benchmark.pl、correctness.pl	Part C 全程
+y86-code/	教材里的示例 .ys 程序 + make testssim / testpsim 基准脚本	Part B/C 回归测试
+ptest/	系统化的回归测试脚本（覆盖各种指令、跳转、冒险）	Part B/C 查 bug 神器
+
+## 其他
+栈帧 = 每次调用函数时，在内存里给这个函数开的一小块「专属工作台」，函数干完活就撤掉这块工作台。
+程序拿到的整块内存
+├── 代码区    （存机器指令）
+├── 数据区    （存全局变量）
+├── 堆        （malloc 用的）
+└── 栈区      ← 就是我们要说的这块！
+
+HCL = Hardware Control Language，CSAPP 为 Y86-64 教学自定义的硬件控制语言（不是 Verilog，是简化版）。

@@ -89,3 +89,6 @@ seq-full-ans.hcl	Solution for the iaddq problems (4.34-35)
 			(Instructor distribution only)
 
 
+## 其他
+一条指令要走：
+Fetch（取指）→ Decode（解码）→ Execute（执行）→ Memory（访存）→ Write-back（写回）
