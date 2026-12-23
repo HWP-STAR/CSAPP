@@ -29,23 +29,217 @@ ncopy:
 ##################################################################
 # You can modify this portion
 	# Loop header
-	xorq %rax,%rax		# count = 0;
-	andq %rdx,%rdx		# len <= 0?
-	jle Done		# if so, goto Done:
+    iaddq $-8, %rdx          # len -= 8
+    jl Remain                # len < 0 说明不够 8 个，跳去处理余数
 
-Loop:	mrmovq (%rdi), %r10	# read val from src...
-	rmmovq %r10, (%rsi)	# ...and store it to dst
-	andq %r10, %r10		# val <= 0?
-	jle Npos		# if so, goto Npos:
-	irmovq $1, %r10
-	addq %r10, %rax		# count++
-Npos:	irmovq $1, %r10
-	subq %r10, %rdx		# len--
-	irmovq $8, %r10
-	addq %r10, %rdi		# src++
-	addq %r10, %rsi		# dst++
-	andq %rdx,%rdx		# len > 0?
-	jg Loop			# if so, goto Loop:
+# ---- 主循环：一次处理 8 个元素 ----
+Loop:
+    # ① 连续读 8 个元素（利用 mrmovq 之间的并行性）
+    mrmovq 0(%rdi), %r8      # val0 = src[i]
+    mrmovq 8(%rdi), %r9      # val1 = src[i+1]
+    mrmovq 16(%rdi), %r10    # val2 = src[i+2]
+    mrmovq 24(%rdi), %r11    # val3 = src[i+3]
+    mrmovq 32(%rdi), %r12    # val4 = src[i+4]
+    mrmovq 40(%rdi), %r13    # val5 = src[i+5]
+    mrmovq 48(%rdi), %r14    # val6 = src[i+6]
+
+    # ② 在 load-use 间隙插入存储和计数（指令重排，减少气泡）
+    rmmovq %r8, 0(%rsi)      # dst[i] = val0
+    andq %r8, %r8            # val0 > 0 ?
+    jle Skip0                # 非正数跳过计数
+    iaddq $1, %rax           # count++
+Skip0:
+
+    rmmovq %r9, 8(%rsi)      # dst[i+1] = val1
+    andq %r9, %r9
+    jle Skip1
+    iaddq $1, %rax
+Skip1:
+
+    rmmovq %r10, 16(%rsi)
+    andq %r10, %r10
+    jle Skip2
+    iaddq $1, %rax
+Skip2:
+
+    rmmovq %r11, 24(%rsi)
+    andq %r11, %r11
+    jle Skip3
+    iaddq $1, %rax
+Skip3:
+
+    # ③ 读第 8 个元素（故意放在中间，和前面的存储错开，减少冒险）
+    mrmovq 56(%rdi), %rbx    # val7 = src[i+7]
+
+    rmmovq %r12, 32(%rsi)
+    andq %r12, %r12
+    jle Skip4
+    iaddq $1, %rax
+Skip4:
+
+    rmmovq %r13, 40(%rsi)
+    andq %r13, %r13
+    jle Skip5
+    iaddq $1, %rax
+Skip5:
+
+    rmmovq %r14, 48(%rsi)
+    andq %r14, %r14
+    jle Skip6
+    iaddq $1, %rax
+Skip6:
+
+    rmmovq %rbx, 56(%rsi)    # dst[i+7] = val7
+    andq %rbx, %rbx
+    jle Skip7
+    iaddq $1, %rax
+Skip7:
+
+    # ④ 更新指针和计数器
+    iaddq $64, %rdi          # src += 8 (8 * 8=64 字节)
+    iaddq $64, %rsi          # dst += 8
+    iaddq $-8, %rdx         # len -= 8
+    jge Loop                 # len >= 0 继续
+
+# ---- 余数处理：用三叉搜索树处理 0~7 个剩余元素 ----
+Remain:
+    iaddq $8, %rdx           # len += 8（恢复真实的余数 0~7）
+    je Done                  # 余数 = 0，直接结束
+
+    # 三叉搜索：先判 >= 4
+    iaddq $-4, %rdx
+    jl Remain0_3             # 余数在 0~3
+    jg Remain4_7             # 余数在 4~7
+    # 余数 = 4 的情况
+    mrmovq (%rdi), %r8
+    rmmovq %r8, (%rsi)
+    andq %r8, %r8
+    jle R4s1
+    iaddq $1, %rax
+R4s1:
+    mrmovq 8(%rdi), %r8
+    rmmovq %r8, 8(%rsi)
+    andq %r8, %r8
+    jle R4s2
+    iaddq $1, %rax
+R4s2:
+    mrmovq 16(%rdi), %r8
+    rmmovq %r8, 16(%rsi)
+    andq %r8, %r8
+    jle R4s3
+    iaddq $1, %rax
+R4s3:
+    mrmovq 24(%rdi), %r8
+    rmmovq %r8, 24(%rsi)
+    andq %r8, %r8
+    jle Done
+    iaddq $1, %rax
+    jmp Done
+
+Remain0_3:
+    iaddq $4, %rdx           # 恢复 0~3
+    je Done                  # 余数 = 0
+    iaddq $-2, %rdx
+    jl Remain0_1
+    # 余数 = 2 或 3
+    mrmovq (%rdi), %r8
+    rmmovq %r8, (%rsi)
+    andq %r8, %r8
+    jle R2s1
+    iaddq $1, %rax
+R2s1:
+    mrmovq 8(%rdi), %r8
+    rmmovq %r8, 8(%rsi)
+    andq %r8, %r8
+    jle Done
+    iaddq $1, %rax
+    jmp Done
+Remain0_1:
+    iaddq $2, %rdx
+    je Done                  # 余数 = 0（其实不会到）
+    # 余数 = 1
+    mrmovq (%rdi), %r8
+    rmmovq %r8, (%rsi)
+    andq %r8, %r8
+    jle Done
+    iaddq $1, %rax
+    jmp Done
+
+Remain4_7:
+    iaddq $4, %rdx           # 恢复 4~7
+    iaddq $-2, %rdx
+    jl Remain4_5
+    # 余数 = 6 或 7
+    mrmovq (%rdi), %r8
+    rmmovq %r8, (%rsi)
+    andq %r8, %r8
+    jle R6s1
+    iaddq $1, %rax
+R6s1:
+    mrmovq 8(%rdi), %r8
+    rmmovq %r8, 8(%rsi)
+    andq %r8, %r8
+    jle R6s2
+    iaddq $1, %rax
+R6s2:
+    mrmovq 16(%rdi), %r8
+    rmmovq %r8, 16(%rsi)
+    andq %r8, %r8
+    jle R6s3
+    iaddq $1, %rax
+R6s3:
+    mrmovq 24(%rdi), %r8
+    rmmovq %r8, 24(%rsi)
+    andq %r8, %r8
+    jle R6s4
+    iaddq $1, %rax
+R6s4:
+    mrmovq 32(%rdi), %r8
+    rmmovq %r8, 32(%rsi)
+    andq %r8, %r8
+    jle R6s5
+    iaddq $1, %rax
+R6s5:
+    mrmovq 40(%rdi), %r8
+    rmmovq %r8, 40(%rsi)
+    andq %r8, %r8
+    jle Done
+    iaddq $1, %rax
+    jmp Done
+Remain4_5:
+    iaddq $2, %rdx
+    je Done                  # 余数 = 4
+    # 余数 = 5
+    mrmovq (%rdi), %r8
+    rmmovq %r8, (%rsi)
+    andq %r8, %r8
+    jle R5s1
+    iaddq $1, %rax
+R5s1:
+    mrmovq 8(%rdi), %r8
+    rmmovq %r8, 8(%rsi)
+    andq %r8, %r8
+    jle R5s2
+    iaddq $1, %rax
+R5s2:
+    mrmovq 16(%rdi), %r8
+    rmmovq %r8, 16(%rsi)
+    andq %r8, %r8
+    jle R5s3
+    iaddq $1, %rax
+R5s3:
+    mrmovq 24(%rdi), %r8
+    rmmovq %r8, 24(%rsi)
+    andq %r8, %r8
+    jle R5s4
+    iaddq $1, %rax
+R5s4:
+    mrmovq 32(%rdi), %r8
+    rmmovq %r8, 32(%rsi)
+    andq %r8, %r8
+    jle Done
+    iaddq $1, %rax
+
 ##################################################################
 # Do not modify the following section of code
 # Function epilogue.
@@ -55,6 +249,7 @@ Done:
 # Keep the following label at the end of your function
 End:
 #/* $end ncopy-ys */
+
 EndFun:
 
 ###############################
@@ -62,10 +257,10 @@ EndFun:
 ###############################
 	.align 8
 src:
-	.quad 1
-	.quad -2
-	.quad 3
-	.quad -4
+	.quad -1
+	.quad 2
+	.quad -3
+	.quad 4
 	.quad 0xbcdefa # This shouldn't get moved
 
 	.align 16

@@ -2,12 +2,12 @@
                             | # Test for copying block of size 4;
                             | #######################################################################
 0x000:                      | 	.pos 0
-0x000: 30f47001000000000000 | main:	irmovq Stack, %rsp  	# Set up stack pointer
+0x000: 30f43006000000000000 | main:	irmovq Stack, %rsp  	# Set up stack pointer
                             | 
                             | 	# Set up arguments for copy function and then invoke it
 0x00a: 30f20400000000000000 | 	irmovq $4, %rdx		# src and dst have 4 elements
-0x014: 30f6c800000000000000 | 	irmovq dest, %rsi	# dst array
-0x01e: 30f79000000000000000 | 	irmovq src, %rdi	# src array
+0x014: 30f68805000000000000 | 	irmovq dest, %rsi	# dst array
+0x01e: 30f75805000000000000 | 	irmovq src, %rdi	# src array
 0x028: 803200000000000000   | 	call ncopy		 
 0x031: 00                   | 	halt			# should halt with num nonzeros in %rax
 0x032:                      | StartFun:
@@ -29,73 +29,268 @@
                             | ##################################################################
                             | # You can modify this portion
                             | 	# Loop header
-0x032: 6300                 | 	xorq %rax,%rax		# count = 0;
-0x034: 6222                 | 	andq %rdx,%rdx		# len <= 0?
-0x036: 718f00000000000000   | 	jle Done		# if so, goto Done:
+0x032: c0f2f8ffffffffffffff |     iaddq $-8, %rdx          # len -= 8
+0x03c: 72b401000000000000   |     jl Remain                # len < 0 说明不够 8 个，跳去处理余数
                             | 
-0x03f: 50a70000000000000000 | Loop:	mrmovq (%rdi), %r10	# read val from src...
-0x049: 40a60000000000000000 | 	rmmovq %r10, (%rsi)	# ...and store it to dst
-0x053: 62aa                 | 	andq %r10, %r10		# val <= 0?
-0x055: 716a00000000000000   | 	jle Npos		# if so, goto Npos:
-0x05e: 30fa0100000000000000 | 	irmovq $1, %r10
-0x068: 60a0                 | 	addq %r10, %rax		# count++
-0x06a: 30fa0100000000000000 | Npos:	irmovq $1, %r10
-0x074: 61a2                 | 	subq %r10, %rdx		# len--
-0x076: 30fa0800000000000000 | 	irmovq $8, %r10
-0x080: 60a7                 | 	addq %r10, %rdi		# src++
-0x082: 60a6                 | 	addq %r10, %rsi		# dst++
-0x084: 6222                 | 	andq %rdx,%rdx		# len > 0?
-0x086: 763f00000000000000   | 	jg Loop			# if so, goto Loop:
+                            | # ---- 主循环：一次处理 8 个元素 ----
+0x045:                      | Loop:
+                            |     # ① 连续读 8 个元素（利用 mrmovq 之间的并行性）
+0x045: 50870000000000000000 |     mrmovq 0(%rdi), %r8      # val0 = src[i]
+0x04f: 50970800000000000000 |     mrmovq 8(%rdi), %r9      # val1 = src[i+1]
+0x059: 50a71000000000000000 |     mrmovq 16(%rdi), %r10    # val2 = src[i+2]
+0x063: 50b71800000000000000 |     mrmovq 24(%rdi), %r11    # val3 = src[i+3]
+0x06d: 50c72000000000000000 |     mrmovq 32(%rdi), %r12    # val4 = src[i+4]
+0x077: 50d72800000000000000 |     mrmovq 40(%rdi), %r13    # val5 = src[i+5]
+0x081: 50e73000000000000000 |     mrmovq 48(%rdi), %r14    # val6 = src[i+6]
+                            | 
+                            |     # ② 在 load-use 间隙插入存储和计数（指令重排，减少气泡）
+0x08b: 40860000000000000000 |     rmmovq %r8, 0(%rsi)      # dst[i] = val0
+0x095: 6288                 |     andq %r8, %r8            # val0 > 0 ?
+0x097: 71aa00000000000000   |     jle Skip0                # 非正数跳过计数
+0x0a0: c0f00100000000000000 |     iaddq $1, %rax           # count++
+0x0aa:                      | Skip0:
+                            | 
+0x0aa: 40960800000000000000 |     rmmovq %r9, 8(%rsi)      # dst[i+1] = val1
+0x0b4: 6299                 |     andq %r9, %r9
+0x0b6: 71c900000000000000   |     jle Skip1
+0x0bf: c0f00100000000000000 |     iaddq $1, %rax
+0x0c9:                      | Skip1:
+                            | 
+0x0c9: 40a61000000000000000 |     rmmovq %r10, 16(%rsi)
+0x0d3: 62aa                 |     andq %r10, %r10
+0x0d5: 71e800000000000000   |     jle Skip2
+0x0de: c0f00100000000000000 |     iaddq $1, %rax
+0x0e8:                      | Skip2:
+                            | 
+0x0e8: 40b61800000000000000 |     rmmovq %r11, 24(%rsi)
+0x0f2: 62bb                 |     andq %r11, %r11
+0x0f4: 710701000000000000   |     jle Skip3
+0x0fd: c0f00100000000000000 |     iaddq $1, %rax
+0x107:                      | Skip3:
+                            | 
+                            |     # ③ 读第 8 个元素（故意放在中间，和前面的存储错开，减少冒险）
+0x107: 50373800000000000000 |     mrmovq 56(%rdi), %rbx    # val7 = src[i+7]
+                            | 
+0x111: 40c62000000000000000 |     rmmovq %r12, 32(%rsi)
+0x11b: 62cc                 |     andq %r12, %r12
+0x11d: 713001000000000000   |     jle Skip4
+0x126: c0f00100000000000000 |     iaddq $1, %rax
+0x130:                      | Skip4:
+                            | 
+0x130: 40d62800000000000000 |     rmmovq %r13, 40(%rsi)
+0x13a: 62dd                 |     andq %r13, %r13
+0x13c: 714f01000000000000   |     jle Skip5
+0x145: c0f00100000000000000 |     iaddq $1, %rax
+0x14f:                      | Skip5:
+                            | 
+0x14f: 40e63000000000000000 |     rmmovq %r14, 48(%rsi)
+0x159: 62ee                 |     andq %r14, %r14
+0x15b: 716e01000000000000   |     jle Skip6
+0x164: c0f00100000000000000 |     iaddq $1, %rax
+0x16e:                      | Skip6:
+                            | 
+0x16e: 40363800000000000000 |     rmmovq %rbx, 56(%rsi)    # dst[i+7] = val7
+0x178: 6233                 |     andq %rbx, %rbx
+0x17a: 718d01000000000000   |     jle Skip7
+0x183: c0f00100000000000000 |     iaddq $1, %rax
+0x18d:                      | Skip7:
+                            | 
+                            |     # ④ 更新指针和计数器
+0x18d: c0f74000000000000000 |     iaddq $64, %rdi          # src += 8 (8 * 8=64 字节)
+0x197: c0f64000000000000000 |     iaddq $64, %rsi          # dst += 8
+0x1a1: c0f2f8ffffffffffffff |     iaddq $-8, %rdx         # len -= 8
+0x1ab: 754500000000000000   |     jge Loop                 # len >= 0 继续
+                            | 
+                            | # ---- 余数处理：用三叉搜索树处理 0~7 个剩余元素 ----
+0x1b4:                      | Remain:
+0x1b4: c0f20800000000000000 |     iaddq $8, %rdx           # len += 8（恢复真实的余数 0~7）
+0x1be: 735205000000000000   |     je Done                  # 余数 = 0，直接结束
+                            | 
+                            |     # 三叉搜索：先判 >= 4
+0x1c7: c0f2fcffffffffffffff |     iaddq $-4, %rdx
+0x1d1: 729002000000000000   |     jl Remain0_3             # 余数在 0~3
+0x1da: 765603000000000000   |     jg Remain4_7             # 余数在 4~7
+                            |     # 余数 = 4 的情况
+0x1e3: 50870000000000000000 |     mrmovq (%rdi), %r8
+0x1ed: 40860000000000000000 |     rmmovq %r8, (%rsi)
+0x1f7: 6288                 |     andq %r8, %r8
+0x1f9: 710c02000000000000   |     jle R4s1
+0x202: c0f00100000000000000 |     iaddq $1, %rax
+0x20c:                      | R4s1:
+0x20c: 50870800000000000000 |     mrmovq 8(%rdi), %r8
+0x216: 40860800000000000000 |     rmmovq %r8, 8(%rsi)
+0x220: 6288                 |     andq %r8, %r8
+0x222: 713502000000000000   |     jle R4s2
+0x22b: c0f00100000000000000 |     iaddq $1, %rax
+0x235:                      | R4s2:
+0x235: 50871000000000000000 |     mrmovq 16(%rdi), %r8
+0x23f: 40861000000000000000 |     rmmovq %r8, 16(%rsi)
+0x249: 6288                 |     andq %r8, %r8
+0x24b: 715e02000000000000   |     jle R4s3
+0x254: c0f00100000000000000 |     iaddq $1, %rax
+0x25e:                      | R4s3:
+0x25e: 50871800000000000000 |     mrmovq 24(%rdi), %r8
+0x268: 40861800000000000000 |     rmmovq %r8, 24(%rsi)
+0x272: 6288                 |     andq %r8, %r8
+0x274: 715205000000000000   |     jle Done
+0x27d: c0f00100000000000000 |     iaddq $1, %rax
+0x287: 705205000000000000   |     jmp Done
+                            | 
+0x290:                      | Remain0_3:
+0x290: c0f20400000000000000 |     iaddq $4, %rdx           # 恢复 0~3
+0x29a: 735205000000000000   |     je Done                  # 余数 = 0
+0x2a3: c0f2feffffffffffffff |     iaddq $-2, %rdx
+0x2ad: 721103000000000000   |     jl Remain0_1
+                            |     # 余数 = 2 或 3
+0x2b6: 50870000000000000000 |     mrmovq (%rdi), %r8
+0x2c0: 40860000000000000000 |     rmmovq %r8, (%rsi)
+0x2ca: 6288                 |     andq %r8, %r8
+0x2cc: 71df02000000000000   |     jle R2s1
+0x2d5: c0f00100000000000000 |     iaddq $1, %rax
+0x2df:                      | R2s1:
+0x2df: 50870800000000000000 |     mrmovq 8(%rdi), %r8
+0x2e9: 40860800000000000000 |     rmmovq %r8, 8(%rsi)
+0x2f3: 6288                 |     andq %r8, %r8
+0x2f5: 715205000000000000   |     jle Done
+0x2fe: c0f00100000000000000 |     iaddq $1, %rax
+0x308: 705205000000000000   |     jmp Done
+0x311:                      | Remain0_1:
+0x311: c0f20200000000000000 |     iaddq $2, %rdx
+0x31b: 735205000000000000   |     je Done                  # 余数 = 0（其实不会到）
+                            |     # 余数 = 1
+0x324: 50870000000000000000 |     mrmovq (%rdi), %r8
+0x32e: 40860000000000000000 |     rmmovq %r8, (%rsi)
+0x338: 6288                 |     andq %r8, %r8
+0x33a: 715205000000000000   |     jle Done
+0x343: c0f00100000000000000 |     iaddq $1, %rax
+0x34d: 705205000000000000   |     jmp Done
+                            | 
+0x356:                      | Remain4_7:
+0x356: c0f20400000000000000 |     iaddq $4, %rdx           # 恢复 4~7
+0x360: c0f2feffffffffffffff |     iaddq $-2, %rdx
+0x36a: 727204000000000000   |     jl Remain4_5
+                            |     # 余数 = 6 或 7
+0x373: 50870000000000000000 |     mrmovq (%rdi), %r8
+0x37d: 40860000000000000000 |     rmmovq %r8, (%rsi)
+0x387: 6288                 |     andq %r8, %r8
+0x389: 719c03000000000000   |     jle R6s1
+0x392: c0f00100000000000000 |     iaddq $1, %rax
+0x39c:                      | R6s1:
+0x39c: 50870800000000000000 |     mrmovq 8(%rdi), %r8
+0x3a6: 40860800000000000000 |     rmmovq %r8, 8(%rsi)
+0x3b0: 6288                 |     andq %r8, %r8
+0x3b2: 71c503000000000000   |     jle R6s2
+0x3bb: c0f00100000000000000 |     iaddq $1, %rax
+0x3c5:                      | R6s2:
+0x3c5: 50871000000000000000 |     mrmovq 16(%rdi), %r8
+0x3cf: 40861000000000000000 |     rmmovq %r8, 16(%rsi)
+0x3d9: 6288                 |     andq %r8, %r8
+0x3db: 71ee03000000000000   |     jle R6s3
+0x3e4: c0f00100000000000000 |     iaddq $1, %rax
+0x3ee:                      | R6s3:
+0x3ee: 50871800000000000000 |     mrmovq 24(%rdi), %r8
+0x3f8: 40861800000000000000 |     rmmovq %r8, 24(%rsi)
+0x402: 6288                 |     andq %r8, %r8
+0x404: 711704000000000000   |     jle R6s4
+0x40d: c0f00100000000000000 |     iaddq $1, %rax
+0x417:                      | R6s4:
+0x417: 50872000000000000000 |     mrmovq 32(%rdi), %r8
+0x421: 40862000000000000000 |     rmmovq %r8, 32(%rsi)
+0x42b: 6288                 |     andq %r8, %r8
+0x42d: 714004000000000000   |     jle R6s5
+0x436: c0f00100000000000000 |     iaddq $1, %rax
+0x440:                      | R6s5:
+0x440: 50872800000000000000 |     mrmovq 40(%rdi), %r8
+0x44a: 40862800000000000000 |     rmmovq %r8, 40(%rsi)
+0x454: 6288                 |     andq %r8, %r8
+0x456: 715205000000000000   |     jle Done
+0x45f: c0f00100000000000000 |     iaddq $1, %rax
+0x469: 705205000000000000   |     jmp Done
+0x472:                      | Remain4_5:
+0x472: c0f20200000000000000 |     iaddq $2, %rdx
+0x47c: 735205000000000000   |     je Done                  # 余数 = 4
+                            |     # 余数 = 5
+0x485: 50870000000000000000 |     mrmovq (%rdi), %r8
+0x48f: 40860000000000000000 |     rmmovq %r8, (%rsi)
+0x499: 6288                 |     andq %r8, %r8
+0x49b: 71ae04000000000000   |     jle R5s1
+0x4a4: c0f00100000000000000 |     iaddq $1, %rax
+0x4ae:                      | R5s1:
+0x4ae: 50870800000000000000 |     mrmovq 8(%rdi), %r8
+0x4b8: 40860800000000000000 |     rmmovq %r8, 8(%rsi)
+0x4c2: 6288                 |     andq %r8, %r8
+0x4c4: 71d704000000000000   |     jle R5s2
+0x4cd: c0f00100000000000000 |     iaddq $1, %rax
+0x4d7:                      | R5s2:
+0x4d7: 50871000000000000000 |     mrmovq 16(%rdi), %r8
+0x4e1: 40861000000000000000 |     rmmovq %r8, 16(%rsi)
+0x4eb: 6288                 |     andq %r8, %r8
+0x4ed: 710005000000000000   |     jle R5s3
+0x4f6: c0f00100000000000000 |     iaddq $1, %rax
+0x500:                      | R5s3:
+0x500: 50871800000000000000 |     mrmovq 24(%rdi), %r8
+0x50a: 40861800000000000000 |     rmmovq %r8, 24(%rsi)
+0x514: 6288                 |     andq %r8, %r8
+0x516: 712905000000000000   |     jle R5s4
+0x51f: c0f00100000000000000 |     iaddq $1, %rax
+0x529:                      | R5s4:
+0x529: 50872000000000000000 |     mrmovq 32(%rdi), %r8
+0x533: 40862000000000000000 |     rmmovq %r8, 32(%rsi)
+0x53d: 6288                 |     andq %r8, %r8
+0x53f: 715205000000000000   |     jle Done
+0x548: c0f00100000000000000 |     iaddq $1, %rax
+                            | 
                             | ##################################################################
                             | # Do not modify the following section of code
                             | # Function epilogue.
-0x08f:                      | Done:
-0x08f: 90                   | 	ret
+0x552:                      | Done:
+0x552: 90                   | 	ret
                             | ##################################################################
                             | # Keep the following label at the end of your function
-0x090:                      | End:
+0x553:                      | End:
                             | #/* $end ncopy-ys */
-0x090:                      | EndFun:
+                            | 
+0x553:                      | EndFun:
                             | 
                             | ###############################
                             | # Source and destination blocks 
                             | ###############################
-0x090:                      | 	.align 8
-0x090:                      | src:
-0x090: 0100000000000000     | 	.quad 1
-0x098: feffffffffffffff     | 	.quad -2
-0x0a0: 0300000000000000     | 	.quad 3
-0x0a8: fcffffffffffffff     | 	.quad -4
-0x0b0: fadebc0000000000     | 	.quad 0xbcdefa # This shouldn't get moved
+0x558:                      | 	.align 8
+0x558:                      | src:
+0x558: ffffffffffffffff     | 	.quad -1
+0x560: 0200000000000000     | 	.quad 2
+0x568: fdffffffffffffff     | 	.quad -3
+0x570: 0400000000000000     | 	.quad 4
+0x578: fadebc0000000000     | 	.quad 0xbcdefa # This shouldn't get moved
                             | 
-0x0c0:                      | 	.align 16
-0x0c0:                      | Predest:
-0x0c0: fadebc0000000000     | 	.quad 0xbcdefa
-0x0c8:                      | dest:
-0x0c8: abefcd0000000000     | 	.quad 0xcdefab
-0x0d0: abefcd0000000000     | 	.quad 0xcdefab
-0x0d8: abefcd0000000000     | 	.quad 0xcdefab
-0x0e0: abefcd0000000000     | 	.quad 0xcdefab
-0x0e8:                      | Postdest:
-0x0e8: bcfade0000000000     | 	.quad 0xdefabc
+0x580:                      | 	.align 16
+0x580:                      | Predest:
+0x580: fadebc0000000000     | 	.quad 0xbcdefa
+0x588:                      | dest:
+0x588: abefcd0000000000     | 	.quad 0xcdefab
+0x590: abefcd0000000000     | 	.quad 0xcdefab
+0x598: abefcd0000000000     | 	.quad 0xcdefab
+0x5a0: abefcd0000000000     | 	.quad 0xcdefab
+0x5a8:                      | Postdest:
+0x5a8: bcfade0000000000     | 	.quad 0xdefabc
                             | 
-0x0f0:                      | .align 8
+0x5b0:                      | .align 8
                             | # Run time stack
-0x0f0: 0000000000000000     | 	.quad 0
-0x0f8: 0000000000000000     | 	.quad 0
-0x100: 0000000000000000     | 	.quad 0
-0x108: 0000000000000000     | 	.quad 0
-0x110: 0000000000000000     | 	.quad 0
-0x118: 0000000000000000     | 	.quad 0
-0x120: 0000000000000000     | 	.quad 0
-0x128: 0000000000000000     | 	.quad 0
-0x130: 0000000000000000     | 	.quad 0
-0x138: 0000000000000000     | 	.quad 0
-0x140: 0000000000000000     | 	.quad 0
-0x148: 0000000000000000     | 	.quad 0
-0x150: 0000000000000000     | 	.quad 0
-0x158: 0000000000000000     | 	.quad 0
-0x160: 0000000000000000     | 	.quad 0
-0x168: 0000000000000000     | 	.quad 0
+0x5b0: 0000000000000000     | 	.quad 0
+0x5b8: 0000000000000000     | 	.quad 0
+0x5c0: 0000000000000000     | 	.quad 0
+0x5c8: 0000000000000000     | 	.quad 0
+0x5d0: 0000000000000000     | 	.quad 0
+0x5d8: 0000000000000000     | 	.quad 0
+0x5e0: 0000000000000000     | 	.quad 0
+0x5e8: 0000000000000000     | 	.quad 0
+0x5f0: 0000000000000000     | 	.quad 0
+0x5f8: 0000000000000000     | 	.quad 0
+0x600: 0000000000000000     | 	.quad 0
+0x608: 0000000000000000     | 	.quad 0
+0x610: 0000000000000000     | 	.quad 0
+0x618: 0000000000000000     | 	.quad 0
+0x620: 0000000000000000     | 	.quad 0
+0x628: 0000000000000000     | 	.quad 0
                             | 
-0x170:                      | Stack:
+0x630:                      | Stack:

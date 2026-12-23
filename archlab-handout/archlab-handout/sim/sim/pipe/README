@@ -146,5 +146,10 @@ pipeline.h
 stages.h
 pipe.tcl		TCL script for the GUI version of PIPE
 
+## 其他
+同时改 sim/pipe/ncopy.ys（软件）和 sim/pipe/pipe-full.hcl（硬件），把 ncopy 的 CPE 压到 7.5 以下拿满分
 
-
+./../misc/yas ncopy.ys   #手动编译
+./check-len.pl < ncopy.yo  #检查长度
+./correctness.pl  #检查正确
+./benchmark.pl  #检查性能
